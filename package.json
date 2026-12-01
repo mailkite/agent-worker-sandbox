@@ -1,8 +1,8 @@
 {
   "name": "agent-worker-sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
-  "description": "Run untrusted agent code in a Cloudflare Dynamic Worker: scoped env, allowlisted egress, per-invocation CPU, captured logs.",
+  "description": "Run untrusted agent code in a Cloudflare Dynamic Worker: scoped env, allowlisted egress, durable workspace, scripts, tool calls.",
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
@@ -16,7 +16,10 @@
       "default": "./src/egress.js"
     }
   },
-  "files": ["src", "README.md"],
+  "files": [
+    "src",
+    "README.md"
+  ],
   "scripts": {
     "dev": "wrangler dev -c examples/worker/wrangler.jsonc",
     "test": "node --test test/unit.test.mjs",
@@ -26,7 +29,15 @@
   "devDependencies": {
     "wrangler": "^4.160.0"
   },
-  "keywords": ["cloudflare", "workers", "dynamic-workers", "sandbox", "ai-agents"],
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "dynamic-workers",
+    "sandbox",
+    "ai-agents"
+  ],
   "license": "MIT",
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

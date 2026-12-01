@@ -155,3 +155,142 @@ test("runInSandbox returns the handler result for artifact-style callers", async
   assert.equal(outcome.result.text, "done");
   assert.equal(outcome.result.artifacts[0].name, "a.txt");
 });
+
+// ---- workspace, scripts, tools -------------------------------------------
+
+import {
+  TOOL_LIMITS,
+  WORKSPACE_DEFAULTS,
+  deleteWorkspaceObject,
+  listWorkspaceObjects,
+  readWorkspaceJson,
+  readWorkspaceText,
+  runStoredScript,
+  toolFailure,
+  toolSuccess,
+  validWorkspacePath,
+  validateToolCall,
+  writeWorkspaceJson,
+  writeWorkspaceText,
+} from "../src/index.js";
+
+function memoryBucket() {
+  const map = new Map();
+  return {
+    async list({ prefix } = {}) {
+      const objects = [...map.entries()]
+        .filter(([key]) => key.startsWith(prefix ?? ""))
+        .map(([key, value]) => ({ key, size: value.size, uploaded: new Date() }));
+      return { objects, truncated: false };
+    },
+    async get(key) {
+      const value = map.get(key);
+      return value ? { text: async () => value.text } : null;
+    },
+    async put(key, text) {
+      const value = String(text);
+      map.set(key, { text: value, size: new TextEncoder().encode(value).byteLength });
+    },
+    async delete(key) {
+      map.delete(key);
+    },
+  };
+}
+
+test("validWorkspacePath rejects traversal and absolute paths", () => {
+  assert.equal(validWorkspacePath("notes.md"), true);
+  assert.equal(validWorkspacePath("data/db.json"), true);
+  assert.equal(validWorkspacePath("../etc/passwd"), false);
+  assert.equal(validWorkspacePath("/abs"), false);
+  assert.equal(validWorkspacePath("a//b"), false);
+  assert.equal(validWorkspacePath("a/"), false);
+  assert.equal(validWorkspacePath(""), false);
+});
+
+test("workspace writes, lists, reads and deletes under one prefix", async () => {
+  const bucket = memoryBucket();
+  await writeWorkspaceText(bucket, "agents/a", "notes.md", "hello");
+  await writeWorkspaceText(bucket, "agents/a", "scripts/run.js", "export async function main() {}");
+  await writeWorkspaceText(bucket, "agents/b", "notes.md", "other");
+
+  assert.equal(await readWorkspaceText(bucket, "agents/a", "notes.md"), "hello");
+  assert.equal(await readWorkspaceText(bucket, "agents/b", "notes.md"), "other");
+  assert.deepEqual((await listWorkspaceObjects(bucket, "agents/a")).map((f) => f.path), ["notes.md", "scripts/run.js"]);
+
+  await deleteWorkspaceObject(bucket, "agents/a", "notes.md");
+  assert.equal(await readWorkspaceText(bucket, "agents/a", "notes.md"), null);
+});
+
+test("workspace enforces the per-file cap and refuses traversal", async () => {
+  const bucket = memoryBucket();
+  await assert.rejects(
+    () => writeWorkspaceText(bucket, "agents/a", "big.txt", "x".repeat(WORKSPACE_DEFAULTS.maxFileBytes + 1)),
+    /at most/,
+  );
+  await assert.rejects(() => writeWorkspaceText(bucket, "agents/a", "../x", "x"), /invalid workspace path/);
+});
+
+test("workspace JSON db is versioned and rejects a stale writer", async () => {
+  const bucket = memoryBucket();
+  assert.deepEqual(await readWorkspaceJson(bucket, "agents/a"), { value: null, version: 0 });
+
+  const first = await writeWorkspaceJson(bucket, "agents/a", { steps: 1 }, 0);
+  assert.equal(first.version, 1);
+
+  const second = await writeWorkspaceJson(bucket, "agents/a", { steps: 2 }, first.version);
+  assert.equal(second.version, 2);
+  assert.deepEqual(await readWorkspaceJson(bucket, "agents/a"), { value: { steps: 2 }, version: 2 });
+
+  await assert.rejects(
+    () => writeWorkspaceJson(bucket, "agents/a", { steps: 3 }, 1),
+    /workspace changed/,
+  );
+});
+
+test("runStoredScript loads a saved module and names the sandbox by path and hash", async () => {
+  const bucket = memoryBucket();
+  await writeWorkspaceText(bucket, "agents/a", "scripts/hello.js", "export async function main() { return 'hi'; }");
+  const calls = [];
+  const loader = {
+    get(id, getCode) {
+      calls.push({ id, config: getCode() });
+      return { getEntrypoint: () => ({ run: async () => ({ ok: true, logs: [], result: "hi" }) }) };
+    },
+  };
+
+  const outcome = await runStoredScript({ bucket, prefix: "agents/a", path: "scripts/hello.js", loader, ctx: null });
+  assert.equal(outcome.status, "ok");
+  assert.equal(outcome.result, "hi");
+  assert.match(calls[0].id, /^script:scripts\/hello\.js:[0-9a-f]{64}$/);
+  assert.match(calls[0].config.modules["user.js"], /return 'hi'/);
+});
+
+test("runStoredScript refuses a missing or invalid path without touching the loader", async () => {
+  const bucket = memoryBucket();
+  let called = false;
+  const loader = { get: () => { called = true; throw new Error("should not load"); } };
+  const missing = await runStoredScript({ bucket, prefix: "agents/a", path: "nope.js", loader });
+  assert.equal(missing.status, "error");
+  assert.match(missing.error, /does not exist/);
+  const invalid = await runStoredScript({ bucket, prefix: "agents/a", path: "../x.js", loader });
+  assert.equal(invalid.status, "error");
+  assert.equal(called, false);
+});
+
+test("tool calls validate shape and argument size", () => {
+  assert.equal(validateToolCall({ server_id: "s", tool: "t" }).ok, true);
+  assert.equal(validateToolCall({ tool: "t" }).ok, false);
+  assert.equal(validateToolCall({ server_id: "s" }).ok, false);
+  assert.equal(validateToolCall({ server_id: "s", tool: "t", arguments: [] }).ok, false);
+  const huge = { server_id: "s", tool: "t", arguments: { blob: "x".repeat(TOOL_LIMITS.argumentBytes) } };
+  assert.equal(validateToolCall(huge).ok, false);
+});
+
+test("tool results are refused rather than truncated when too large", () => {
+  const ok = toolSuccess({ a: 1 });
+  assert.equal(ok.ok, true);
+  const tooBig = toolSuccess({ blob: "x".repeat(TOOL_LIMITS.resultBytes) });
+  assert.equal(tooBig.ok, false);
+  assert.match(tooBig.error, /exceeds/);
+  assert.equal(toolFailure("boom").is_error, true);
+});

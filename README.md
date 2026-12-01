@@ -106,6 +106,49 @@ export default {
 
 It never throws. Every outcome is a value the caller can record.
 
+### Workspace
+
+A durable workspace the sandbox reads and writes through RPC. It is not a filesystem: the
+files are objects, and they survive because they are outside the isolate.
+
+```js
+export async function onEmail(email, env) {
+  const note = (await env.WORKSPACE.read("notes.md")) ?? "";
+  const { value, version } = await env.WORKSPACE.readJson();      // data/db.json
+  await env.WORKSPACE.write("notes.md", note + `\n${email.subject}`);
+  await env.WORKSPACE.writeJson({ seen: [...(value?.seen ?? []), email.id] }, version);
+}
+```
+
+Caps: 50 files, 256 KB per file, 5 MB total. Paths are validated (`..`, absolute paths and
+`//` are refused). The JSON DB is optimistic: a stale `version` is a conflict, not a silent
+overwrite.
+
+The storage helpers are exported so an app can expose them over its own entrypoint:
+`validWorkspacePath`, `listWorkspaceObjects`, `readWorkspaceText`, `writeWorkspaceText`,
+`deleteWorkspaceObject`, `readWorkspaceJson`, `writeWorkspaceJson`.
+
+### Scripts
+
+Write a script on one invocation, run it on the next:
+
+```js
+const result = await runStoredScript({
+  bucket: env.BUCKET, prefix: `agents/${id}/`, path: "scripts/digest.js",
+  loader: env.LOADER, ctx, env: { WORKSPACE }, allowHosts: ["api.example.com"],
+});
+```
+
+The script is loaded as its own Dynamic Worker with the env you pass, so it keeps the same
+workspace. Identity is `script:<path>:<sha256(code)>`.
+
+### Tools
+
+`validateToolCall`, `toolSuccess` and `toolFailure` define the RPC contract: 64 KB for
+serialized arguments and 64 KB for a serialized result. A larger result is refused, never
+truncated. The gateway itself stays in the app, because it owns credentials, allowlists and
+audit.
+
 ### Egress
 
 `SandboxEgress` enforces, in order:

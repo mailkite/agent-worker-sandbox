@@ -6,7 +6,7 @@
 // Node.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { egressFetch } from "./index.js";
+import { egressFetch } from "./run.js";
 
 export class SandboxEgress extends WorkerEntrypoint {
   async fetch(request) {
